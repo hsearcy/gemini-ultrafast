@@ -1,14 +1,15 @@
 [project]
-name = "jev-ultrafast"
+name = "gemini-ultrafast"
 version = "0.1.0"
-description = "A browser agent that chooses instead of generating."
+description = "A browser agent that chooses instead of generating, powered by Gemini Decision 1 and Gemini Flash-Lite."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
 dependencies = ["browser-harness==0.1.13.1", "httpx[http2]>=0.28,<1"]
 
 [project.scripts]
-jev = "jev_ultrafast.demo:main"
+gemini-ultrafast = "gemini_ultrafast.demo:main"
+gfast = "gemini_ultrafast.demo:main"
 
 [build-system]
 requires = ["hatchling"]

@@ -2,7 +2,10 @@
 
 import argparse
 
-from jev_ultrafast import Agent
+from gemini_ultrafast import Agent
+from gemini_ultrafast.demo import load_environment
+
+load_environment()
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--url", required=True)

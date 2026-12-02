@@ -2,7 +2,8 @@
 
 from urllib.parse import quote
 
-from jev_ultrafast.browser import Browser, StalePage
+from gemini_ultrafast.browser import Browser, StalePage
+from gemini_ultrafast.demo import load_environment
 
 HTML = """<!doctype html><title>Guard checks</title>
 <style>body{margin:30px}button{width:180px;height:50px}#outside{position:absolute;top:3000px}</style>
@@ -15,6 +16,7 @@ HTML = """<!doctype html><title>Guard checks</title>
 
 
 def main():
+    load_environment()
     browser = Browser("data:text/html," + quote(HTML))
     passed = []
     try:

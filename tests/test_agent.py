@@ -1,4 +1,4 @@
-"""Offline contracts for a dynamic operation/target policy. No paid APIs."""
+"""Offline contracts for the Gemini Decision 1 + Flash-Lite browser agent. No paid APIs."""
 
 import json
 import time
@@ -7,9 +7,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from jev_ultrafast import agent as loop
-from jev_ultrafast import model
-from jev_ultrafast.browser import StalePage, browser_operation, fingerprint
+from gemini_ultrafast import agent as loop
+from gemini_ultrafast import model
+from gemini_ultrafast.browser import StalePage, browser_operation, fingerprint
 
 
 def page():
@@ -25,6 +25,16 @@ def page():
             {"id": "wait", "kind": "wait", "label": "Wait"},
         ],
     }
+    state["fingerprint"] = fingerprint(state)
+    return state
+
+
+def two_field_page():
+    state = page()
+    state["actions"].insert(
+        1,
+        {"id": "e4", "kind": "fill", "label": "Destination", "role": "textbox", "value": "", "node": 15},
+    )
     state["fingerprint"] = fingerprint(state)
     return state
 
@@ -45,6 +55,17 @@ def decision(action="e1"):
     }
 
 
+def gemini_text_response(text, *, thought=None):
+    parts = []
+    if thought is not None:
+        parts.append({"text": thought, "thought": True})
+    parts.append({"text": text})
+    return {
+        "candidates": [{"content": {"parts": parts, "role": "model"}}],
+        "usageMetadata": {"promptTokenCount": 50, "candidatesTokenCount": 6, "totalTokenCount": 56},
+    }
+
+
 @pytest.mark.parametrize("mutation", ["unknown", "nan", "missing", "negative", "non_max", "confidence"])
 def test_invalid_choice_is_rejected(mutation):
     a = choice(["a", "b"], "a")
@@ -60,7 +81,7 @@ def test_invalid_choice_is_rejected(mutation):
         a["choice"] = "b"
     else:
         a["confidence"] = 5
-    with pytest.raises(ValueError, match="Invalid TypeSafe"):
+    with pytest.raises(ValueError, match="Invalid Gemini Decision"):
         model.validate_choice(a, {"a", "b"})
 
 
@@ -74,87 +95,147 @@ def test_one_index_per_node_with_operation_specific_targets():
     assert "WAIT" in controls
 
 
-def test_all_heads_are_one_request_and_only_matching_head_executes(monkeypatch):
+def test_singleton_target_head_is_resolved_without_invalid_one_option_choice(monkeypatch):
+    calls = []
+
+    def post(url, key, body):
+        calls.append((url, key, body))
+        return {
+            "answers": {
+                "operation": choice(body["questions"]["operation"]["criteria"], "TYPE_TEXT"),
+                "click_target": {"choice": "invented"},
+            },
+            "usage": {"total_input_tokens": 120, "total_output_tokens": 0},
+        }
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(model, "post_json", post)
+    d = model.choose(page(), "Find a book", [])
+    assert len(calls) == 1
+    url, key, body = calls[0]
+    assert url.endswith("/v1beta/decisions")
+    assert key == "test-key"
+    assert body["model"] == "gemini-decision-1"
+    assert isinstance(body["input"], str)
+    # Only 1 TYPE_TEXT field exists, so Gemini must not receive a 1-option choice question.
+    assert set(body["questions"]) == {"operation", "click_target"}
+    assert d["operation"] == "TYPE_TEXT" and d["target"] == "1" and d["choice"] == "e1"
+    assert d["target_confidence"] == 1.0 and d["probabilities"] == {"e1": 1.0}
+
+
+def test_all_multi_target_heads_are_one_request_and_only_matching_head_executes(monkeypatch):
     calls = []
 
     def post(_url, _key, body):
         calls.append(body)
         return {
-            "model": "test",
             "answers": {
                 "operation": choice(body["questions"]["operation"]["criteria"], "TYPE_TEXT"),
-                "type_text_target": choice(["1"], "1"),
+                "type_text_target": choice(body["questions"]["type_text_target"]["criteria"], "2"),
                 "click_target": {"choice": "invented"},
             },
         }
 
-    monkeypatch.setenv("TYPESAFE_API_KEY", "test")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     monkeypatch.setattr(model, "post_json", post)
-    d = model.choose(page(), "Find a book", [])
+    d = model.choose(two_field_page(), "Find a flight to London", [])
     assert len(calls) == 1
-    assert d["operation"] == "TYPE_TEXT" and d["target"] == "1" and d["choice"] == "e1"
     assert set(calls[0]["questions"]) == {"operation", "click_target", "type_text_target"}
+    for q in calls[0]["questions"].values():
+        assert isinstance(q["instructions"], str)
+        assert all(isinstance(v, str) for v in q["criteria"].values())
+        assert 2 <= len(q["criteria"]) <= 255
+    assert d["operation"] == "TYPE_TEXT" and d["target"] == "2" and d["choice"] == "e4"
 
 
 def test_click_cannot_consume_a_text_target(monkeypatch):
     def post(_url, _key, body):
         return {
-            "model": "test",
             "answers": {
                 "operation": choice(body["questions"]["operation"]["criteria"], "CLICK"),
-                "type_text_target": choice(["1"], "1"),
                 "click_target": choice(["1", "2", "999"], "999"),
             },
         }
 
-    monkeypatch.setenv("TYPESAFE_API_KEY", "test")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     monkeypatch.setattr(model, "post_json", post)
-    with pytest.raises(ValueError, match="Invalid TypeSafe"):
+    with pytest.raises(ValueError, match="Invalid Gemini Decision"):
         model.choose(page(), "Find a book", [])
 
 
 def test_target_head_receives_control_state_and_full_next_step_rules(monkeypatch):
     p = page()
-    p["actions"].insert(0, {
-        "id": "toggle", "kind": "click", "label": "Free cancellation", "node": 30,
-        "role": "checkbox", "checked": "true", "selected": False,
-    })
+    p["actions"].insert(
+        0,
+        {
+            "id": "toggle",
+            "kind": "click",
+            "label": "Free cancellation",
+            "node": 30,
+            "role": "checkbox",
+            "checked": "true",
+            "selected": False,
+        },
+    )
 
     def post(_url, _key, body):
         questions = body["questions"]
         target = questions["click_target"]
-        assert target["criteria"]["1"]["checked"] == "true"
-        assert target["criteria"]["1"]["selected"] is False
-        assert questions["operation"]["instructions"]["rules"] in target["instructions"]["rules"]
+        assert "checked=true" in target["criteria"]["1"]
+        assert "selected=False" in target["criteria"]["1"]
+        assert model.NEXT_ACTION in target["instructions"]
         return {
-            "model": "test",
             "answers": {
                 "operation": choice(questions["operation"]["criteria"], "CLICK"),
                 "click_target": choice(target["criteria"], "3"),
             },
         }
 
-    monkeypatch.setenv("TYPESAFE_API_KEY", "test")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     monkeypatch.setattr(model, "post_json", post)
     d = model.choose(p, "Search with free cancellation", [])
     assert d["choice"] == "e3"
 
 
-def test_quoted_task_text_still_uses_the_llm(monkeypatch):
-    monkeypatch.setenv("TEXT_MODEL_API_KEY", "test")
-    post = Mock(return_value={"choices": [{"message": {"content": '{"text":"Zurich"}'}}]})
+def test_quoted_task_text_still_uses_gemini_flash_lite(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.delenv("GEMINI_TEXT_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_TEXT_THINKING", raising=False)
+    post = Mock(return_value=gemini_text_response('{"text":"Zurich"}', thought="ignored"))
     monkeypatch.setattr(model, "post_json", post)
     context = model.field_context('Fly from "Zurich" to London', page()["actions"][0], page(), [])
-    assert model.field_text(context)[0] == "Zurich"
+    value, meta = model.field_text(context)
+    assert value == "Zurich"
+    assert meta["model"] == "gemini-3.5-flash-lite"
     assert post.call_count == 1
-    sent = json.loads(post.call_args.args[2]["messages"][1]["content"])
+    url, key, body = post.call_args.args
+    assert url.endswith("/v1beta/models/gemini-3.5-flash-lite:generateContent")
+    assert key == "test-key"
+    assert body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "MINIMAL"}
+    sent = json.loads(body["contents"][0]["parts"][0]["text"])
     assert sent["goal"] == 'Fly from "Zurich" to London'
 
 
-def test_missing_text_credential_stops_before_guessing(monkeypatch):
-    monkeypatch.delenv("TEXT_MODEL_API_KEY", raising=False)
-    with pytest.raises(ValueError, match="TEXT_MODEL_API_KEY"):
+def test_gemini_25_text_model_uses_zero_thinking_budget(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("GEMINI_TEXT_MODEL", "gemini-2.5-flash")
+    monkeypatch.delenv("GEMINI_TEXT_THINKING", raising=False)
+    post = Mock(return_value=gemini_text_response('{"text":"London"}'))
+    monkeypatch.setattr(model, "post_json", post)
+    value, meta = model.field_text({"goal": "Fly to London"})
+    assert value == "London"
+    assert meta["model"] == "gemini-2.5-flash"
+    body = post.call_args.args[2]
+    assert body["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+
+
+def test_missing_gemini_credential_stops_before_guessing(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="GEMINI_API_KEY"):
         model.field_text({"goal": 'Enter "Zurich"'})
+    with pytest.raises(ValueError, match="GEMINI_API_KEY"):
+        model.choose(page(), "Find a book", [])
 
 
 @pytest.fixture
@@ -187,7 +268,7 @@ def test_stale_decision_is_consumed_before_any_mutation(runner):
 
 
 def test_generated_text_reused_only_for_identical_retry_context(runner, monkeypatch):
-    helper = Mock(return_value=("book", {"model": "test", "latency_ms": 10}))
+    helper = Mock(return_value=("book", {"model": "gemini-2.5-flash-lite", "latency_ms": 10}))
     monkeypatch.setattr(loop, "field_text", helper)
     runner.state["browser"].act.side_effect = [StalePage("Changed before input"), None]
     with pytest.raises(StalePage):
@@ -200,7 +281,7 @@ def test_generated_text_reused_only_for_identical_retry_context(runner, monkeypa
 
 
 def test_changed_field_context_does_not_reuse_generated_text(runner, monkeypatch):
-    helper = Mock(return_value=("book", {"model": "test", "latency_ms": 10}))
+    helper = Mock(return_value=("book", {"model": "gemini-2.5-flash-lite", "latency_ms": 10}))
     monkeypatch.setattr(loop, "field_text", helper)
     runner.state["browser"].act.side_effect = [StalePage("Changed before input"), None]
     with pytest.raises(StalePage):
@@ -228,7 +309,7 @@ def test_stale_observation_preserves_executed_action(runner):
 
 
 def test_observation_is_one_atomic_browser_read(monkeypatch):
-    import jev_ultrafast.browser as browser
+    import gemini_ultrafast.browser as browser
 
     p = page()
     cdp = Mock(return_value={"result": {"value": p}})
@@ -240,7 +321,7 @@ def test_observation_is_one_atomic_browser_read(monkeypatch):
 
 
 def test_executor_rejects_a_stale_page_before_browser_input(monkeypatch):
-    import jev_ultrafast.browser as browser
+    import gemini_ultrafast.browser as browser
 
     b = browser.Browser.__new__(browser.Browser)
     b.fresh = Mock(return_value=False)
@@ -253,7 +334,7 @@ def test_executor_rejects_a_stale_page_before_browser_input(monkeypatch):
 
 @pytest.mark.parametrize("response", [{"exceptionDetails": {}}, {"result": {}}])
 def test_interrupted_dropdown_mutation_cannot_be_retried_as_stale(monkeypatch, response):
-    import jev_ultrafast.browser as browser
+    import gemini_ultrafast.browser as browser
 
     # A navigation can destroy the evaluation result after the change event already fired.
     if "exceptionDetails" in response:
@@ -261,9 +342,18 @@ def test_interrupted_dropdown_mutation_cannot_be_retried_as_stale(monkeypatch, r
     cdp = Mock(return_value=response)
     monkeypatch.setattr(browser, "cdp", cdp)
     with pytest.raises(RuntimeError, match="Dropdown execution"):
-        browser_operation({"operation": "act", "session": "test", "action": {
-            "id": "e1", "kind": "select", "node": 1, "value": "Design",
-        }})
+        browser_operation(
+            {
+                "operation": "act",
+                "session": "test",
+                "action": {
+                    "id": "e1",
+                    "kind": "select",
+                    "node": 1,
+                    "value": "Design",
+                },
+            }
+        )
     assert cdp.call_count == 1
 
 
@@ -282,21 +372,21 @@ def test_flight_verification_rejects_wrong_trip(changed):
 
     actual = {
         "url": "https://www.google.com/travel/flights/search?tfs=example",
-        "text": "Track prices from Zürich to London departing 2026-09-20",
+        "text": "Track prices from Zürich to London departing 2027-03-20",
         "actions": [
             {"label": k, "value": v}
             for k, v in [
                 ("Change ticket type. One way", "One way"),
                 ("Where from?", "Zürich"),
                 ("Where to?", "London"),
-                ("Departure", "Sun, Sep 20"),
-                ("Nonstop flight on Sunday, September 20. Select flight", ""),
+                ("Departure", "Sat, Mar 20"),
+                ("Nonstop flight on Saturday, March 20. Select flight", ""),
             ]
         ],
     }
     assert verify(actual)["passed"]
     if changed == "year":
-        actual["text"] = actual["text"].replace("2026", "2027")
+        actual["text"] = actual["text"].replace("2027", "2028")
     else:
         next(a for a in actual["actions"] if a["label"] == changed)["value"] = "wrong"
     assert not verify(actual)["passed"]
@@ -306,8 +396,8 @@ def test_flight_verification_rejects_wrong_trip(changed):
     "content", ["Thinking: Zurich", '{"text":null}', '{"text":"Zurich","extra":true}', '{"text":123}']
 )
 def test_text_helper_rejects_invalid_values(monkeypatch, content):
-    monkeypatch.setenv("TEXT_MODEL_API_KEY", "test")
-    monkeypatch.setattr(model, "post_json", Mock(return_value={"choices": [{"message": {"content": content}}]}))
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(model, "post_json", Mock(return_value=gemini_text_response(content)))
     with pytest.raises(ValueError, match="nothing typed"):
         model.field_text({"goal": "Find a flight"})
 
