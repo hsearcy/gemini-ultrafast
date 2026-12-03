@@ -21,19 +21,22 @@ LOCK = threading.Lock()
 AGENT = None
 
 
-def load_environment():
-    path = Path.cwd() / ".env"
-    if path.exists():
-        for raw_line in path.read_text().splitlines():
-            line = raw_line.strip()
-            if "=" in line and not line.startswith("#"):
-                key, value = line.split("=", 1)
-                key = key.strip()
-                value = value.strip()
-                if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
-                    value = value[1:-1]
-                if key:
-                    os.environ.setdefault(key, value)
+def load_environment(env_file=None):
+    candidates = [Path(env_file)] if env_file else [Path.cwd() / ".env", ROOT.parent / ".env"]
+    for path in candidates:
+        if path.exists():
+            for raw_line in path.read_text().splitlines():
+                line = raw_line.strip()
+                if "=" in line and not line.startswith("#"):
+                    key, value = line.split("=", 1)
+                    key = key.strip()
+                    value = value.strip()
+                    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+                        value = value[1:-1]
+                    if key:
+                        os.environ.setdefault(key, value)
+            return path
+    return None
 
 
 def response_state():

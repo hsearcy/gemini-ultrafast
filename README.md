@@ -63,11 +63,43 @@ BU_CDP_URL=http://127.0.0.1:9222 uv run gemini-ultrafast
 
 *(On native Linux or macOS with local Chrome/Brave, omit `BU_CDP_URL` so Browser Harness connects directly.)*
 
-## Use the library or CLI examples
+## CLI & Agent Usage (`gfast`)
+
+Run any browser task in one shell call (great for delegating multi-step navigation from Claude Code, Codex, Antigravity, Grok, or scripts):
+
+```bash
+uv run gfast run \
+  --url "https://en.wikipedia.org/wiki/Main_Page" \
+  --goal "Find and open the Wikipedia article about Gödel’s incompleteness theorems." \
+  --json
+```
+
+Pass `--keep-open` to leave the tab open and return its CDP `target_id` in the JSON output so a calling agent can verify the result or take over seamlessly in `browser-harness`. Pass `--max-steps 20` to bound action count.
+
+Launch the web inspector:
+
+```bash
+uv run gfast ui
+# (or simply: uv run gemini-ultrafast)
+```
+
+### Cross-harness Agent Skill
+
+This repo ships a portable agent skill in [skill/SKILL.md](skill/SKILL.md) that teaches coding agents when to use `gfast run` vs `browser-harness` directly and how to hand off tabs via `--keep-open --json`.
+
+Install symlinks into `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, and `~/.grok/rules`:
+
+```bash
+./scripts/install_skill.sh
+```
+
+## Use the library or examples
 
 ```python
 from gemini_ultrafast import Agent
+from gemini_ultrafast.demo import load_environment
 
+load_environment()
 with Agent(
     "https://www.google.com/travel/flights?hl=en",
     "Find one-way flights from Zurich to London on March 20, 2027, "
@@ -75,14 +107,6 @@ with Agent(
 ) as agent:
     for state in agent.run():
         print(state["elapsed_ms"], state["status"])
-```
-
-Run a custom task from the CLI:
-
-```bash
-uv run python examples/run.py \
-  --url https://en.wikipedia.org/wiki/Main_Page \
-  --goal "Find and open the Wikipedia article about Gödel’s incompleteness theorems."
 ```
 
 Run the Google Flights verification example:
@@ -113,6 +137,8 @@ uv run python examples/flights.py --keep-open
 | [model.py](gemini_ultrafast/model.py) | Gemini Decision 1 heads and Gemini Flash-Lite text helper |
 | [questions.py](gemini_ultrafast/questions.py) | Model instructions |
 | [demo.py](gemini_ultrafast/demo.py) | Local loopback inspector |
+| [cli.py](gemini_ultrafast/cli.py) | `gfast run` / `gfast ui` CLI with JSON output and tab handoff |
+| [SKILL.md](skill/SKILL.md) | Cross-harness agent skill for Claude Code, Codex, Antigravity, Grok |
 
 ## Development
 

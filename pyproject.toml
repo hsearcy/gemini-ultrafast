@@ -8,8 +8,8 @@ requires-python = ">=3.12"
 dependencies = ["browser-harness==0.1.13.1", "httpx[http2]>=0.28,<1"]
 
 [project.scripts]
-gemini-ultrafast = "gemini_ultrafast.demo:main"
-gfast = "gemini_ultrafast.demo:main"
+gemini-ultrafast = "gemini_ultrafast.cli:main"
+gfast = "gemini_ultrafast.cli:main"
 
 [build-system]
 requires = ["hatchling"]

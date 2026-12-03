@@ -408,3 +408,120 @@ def test_navigation_during_prediction_reobserves_without_action(runner):
     assert runner.state["status"] == "ready"
     assert runner.state["decision"] is None
     runner.state["browser"].act.assert_not_called()
+
+
+def test_cli_run_json_and_keep_open_handoff(monkeypatch, capsys):
+    from gemini_ultrafast import cli
+
+    p = page()
+    snap = {
+        "status": "done",
+        "page": p,
+        "elapsed_ms": 1234,
+        "history": [
+            {
+                "step": 1,
+                "operation": "CLICK",
+                "action": "Go",
+                "text": None,
+                "latency_ms": 220,
+                "page_changed": True,
+            }
+        ],
+        "decisions": [{"usage": {"total_input_tokens": 1000}}],
+        "text_calls": [{"usage": {"promptTokenCount": 200, "candidatesTokenCount": 10}}],
+    }
+
+    class FakeAgent:
+        closed = False
+
+        def __init__(self, url, goal, *, max_steps=60):
+            self.url = url
+            self.goal = goal
+            self.max_steps = max_steps
+            self.browser = Mock(target="TARGET-123")
+
+        def run(self):
+            yield snap
+
+        def snapshot(self):
+            return snap
+
+        def close(self):
+            FakeAgent.closed = True
+
+    monkeypatch.setattr(cli, "load_environment", lambda _f=None: None)
+    monkeypatch.setattr(cli, "Agent", FakeAgent)
+    code = cli.main(["run", "--url", "https://example.test", "--goal", "Click Go", "--keep-open", "--json"])
+    assert code == 0
+    assert FakeAgent.closed is False
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "done"
+    assert out["target_id"] == "TARGET-123"
+    assert out["kept_open"] is True
+    assert out["actions_taken"] == 1
+    assert out["usage"]["decision_input_tokens"] == 1000
+    assert out["usage"]["text_output_tokens"] == 10
+
+
+def test_cli_run_blocked_returns_exit_2_and_closes_tab(monkeypatch, capsys):
+    from gemini_ultrafast import cli
+
+    snap = {
+        "status": "blocked",
+        "page": page(),
+        "elapsed_ms": 500,
+        "history": [],
+        "decisions": [],
+        "text_calls": [],
+    }
+
+    class FakeAgent:
+        closed = False
+
+        def __init__(self, *_a, **_kw):
+            self.browser = Mock(target="TARGET-456")
+
+        def run(self):
+            yield snap
+
+        def snapshot(self):
+            return snap
+
+        def close(self):
+            FakeAgent.closed = True
+
+    monkeypatch.setattr(cli, "load_environment", lambda _f=None: None)
+    monkeypatch.setattr(cli, "Agent", FakeAgent)
+    code = cli.main(["run", "--url", "https://example.test", "--goal", "Blocked task", "--json"])
+    assert code == 2
+    assert FakeAgent.closed is True
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "blocked"
+    assert out["target_id"] is None
+    assert out["kept_open"] is False
+
+
+def test_cli_run_error_emits_valid_json_and_returns_exit_1(monkeypatch, capsys):
+    from gemini_ultrafast import cli
+
+    def boom(*_a, **_kw):
+        raise RuntimeError("Missing GEMINI_API_KEY")
+
+    monkeypatch.setattr(cli, "load_environment", lambda _f=None: None)
+    monkeypatch.setattr(cli, "Agent", boom)
+    code = cli.main(["run", "--url", "https://example.test", "--goal", "Fail", "--json"])
+    assert code == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "error"
+    assert "GEMINI_API_KEY" in out["error"]
+
+
+def test_cli_defaults_to_ui(monkeypatch):
+    from gemini_ultrafast import cli
+
+    called = Mock()
+    monkeypatch.setattr(cli, "ui_main", called)
+    assert cli.main([]) == 0
+    assert cli.main(["ui"]) == 0
+    assert called.call_count == 2
